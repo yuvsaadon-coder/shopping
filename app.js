@@ -90,6 +90,14 @@ if (!(S.meta.catalog && S.meta.catalog.src === 'chat')) for (const p of PRODUCTS
 }
 let view = S.view || 'home', filter = '', catFilter = '', comparing = null, syncState = 'idle', installEvt = null;
 
+// מוצרים שקונים במשקל (ק"ג) ולא ביחידות: ירקות ופירות בתפזורת ובשר. אפשר לשנות בעריכת המוצר (unit).
+const WEIGHT_DEFAULT = ['tomatoes', 'cucumbers', 'potatoes', 'sweetpotato', 'onion', 'oranges', 'lemon', 'pepper', 'mince', 'schnitzel', 'breast'];
+export const isKg = (i) => i && (i.unit ? i.unit === 'kg' : WEIGHT_DEFAULT.includes(i.id));
+const fmtQ = (q) => String(Math.round(q * 100) / 100);
+// "1.5 ק״ג" / "×3" (ריק ליחידה אחת)
+export const qtyLabel = (i, q = i.qty || 1) => isKg(i) ? `${fmtQ(q)} ק״ג` : q > 1 ? `×${fmtQ(q)}` : '';
+const qtySuffix = (i, q) => { const t = qtyLabel(i, q); return t ? ' ' + t : ''; };
+const clampQty = (i, q) => isKg(i) ? Math.max(0.25, Math.min(50, Math.round(q * 4) / 4)) : Math.max(1, Math.min(99, Math.round(q)));
 const live = () => Object.values(S.items).filter(i => !i.deleted);
 const isOrdered = (i) => !!(i.ordered && S.orders[i.ordered] && S.orders[i.ordered].status === 'pending');
 // מה צריך לקנות עכשיו (בלי מה שכבר בדרך במשלוח)
@@ -223,7 +231,7 @@ function homeView() {
     <ul class="soon-list">${out.map(({ i, c }) => `<li>${tileArt(i, true)}<span class="nm">${esc(i.name)}<small>בדרך כלל כל ${c.every} ימים · לפני ${c.since} ימים</small></span>
       <button class="btn sm primary" data-soon-add="${i.id}">חסר</button><button class="btn sm ghost" data-snooze="${i.id}">עוד יש</button></li>`).join('')}</ul></section>` : '';
   const badge = (i) => isOrdered(i) ? '<span class="badge truck" title="בדרך במשלוח">🚚</span>'
-    : i.need ? `<span class="badge">${i.qty > 1 ? '×' + i.qty : '✓'}</span>` : '';
+    : i.need ? `<span class="badge">${qtyLabel(i) || '✓'}</span>` : '';
   return installBanner() + `<section class="hero"><h1>מה חסר בבית?</h1><p>${needed().length ? `${needed().length} מוצרים ברשימה` : 'לוחצים על מה שנגמר, וזה עובר לרשימה · לחיצה ארוכה על מוצר לעריכה'}</p></section>
     <div class="search"><input id="q" type="search" placeholder="חיפוש או הוספת מוצר…" value="${esc(filter)}" aria-label="חיפוש מוצר" enterkeyhint="done"></div>
     ${chips}${soon}
@@ -253,7 +261,7 @@ function listView() {
   if (!list.length) return `<section class="hero"><h1>הרשימה ריקה</h1><p>בוחרים מוצרים במסך "מה חסר"</p></section>${ordersHtml}<button class="btn primary wide" data-go="home">למסך מה חסר</button><div class="row-btns">${scanButton('📷 קניתי – סריקת קבלה', 'sm', 'data-scan-free')}</div>`;
   const row = (i) => `<li>
       ${tileArt(i, true)}<span class="nm">${esc(i.name)}${i.note || i.by || i.kind === 'once' ? `<small>${[i.kind === 'once' ? 'חד פעמי' : '', i.note, i.by ? 'הוסיף/ה: ' + i.by : ''].filter(Boolean).map(esc).join(' · ')}</small>` : ''}</span>
-      <span class="qty"><button data-qty="${i.id}" data-d="-1" aria-label="פחות">−</button><b>${i.qty || 1}</b><button data-qty="${i.id}" data-d="1" aria-label="יותר">+</button></span>
+      <span class="qty"><button data-qty="${i.id}" data-d="-1" aria-label="פחות">−</button><b>${isKg(i) ? qtyLabel(i) : i.qty || 1}</b><button data-qty="${i.id}" data-d="1" aria-label="יותר">+</button></span>
       <button class="icon" data-edit="${i.id}" aria-label="עריכה">✎</button>
     </li>`;
   return `<section class="hero"><h1>רשימת קניות</h1><p>${list.length} מוצרים</p></section>
@@ -266,7 +274,7 @@ function listView() {
 function shopView(list) {
   const todo = list.filter(i => !i.got), cart = list.filter(i => i.got);
   const row = (i) => `<li class="${i.got ? 'got' : ''}"><button class="shop-row" data-cart="${i.id}" aria-pressed="${!!i.got}">
-      <span class="tick">${i.got ? '✓' : ''}</span>${tileArt(i, true)}<span class="nm">${esc(i.name)}${i.qty > 1 ? ` ×${i.qty}` : ''}${i.note ? `<small>${esc(i.note)}</small>` : ''}</span></button></li>`;
+      <span class="tick">${i.got ? '✓' : ''}</span>${tileArt(i, true)}<span class="nm">${esc(i.name)}${qtySuffix(i)}${i.note ? `<small>${esc(i.note)}</small>` : ''}</span></button></li>`;
   const order = routeOf(S.shopAt);
   const br = branchOf(S.shopAt);
   const byRoute = order.map(c => ({ c: catOf(c), l: todo.filter(i => i.cat === c) })).filter(g => g.l.length)
@@ -294,7 +302,7 @@ function checkout() {
   if (!cart.length) { if (confirm('הסל ריק. לצאת ממצב קניות?')) stopShop(); return; }
   sheet(`<h3>לאשר שקנית?</h3>
     <p class="note">מה שמסומן יורד מהרשימה ונרשם כנקנה. אפשר להוריד סימון ממה שבסוף לא נקנה.</p>
-    <ul class="list compact">${cart.map(i => `<li><label class="check"><input type="checkbox" name="b" value="${i.id}" checked><span>${tileArt(i, true)}<span class="nm">${esc(i.name)}${i.qty > 1 ? ` ×${i.qty}` : ''}</span></span></label></li>`).join('')}</ul>
+    <ul class="list compact">${cart.map(i => `<li><label class="check"><input type="checkbox" name="b" value="${i.id}" checked><span>${tileArt(i, true)}<span class="nm">${esc(i.name)}${qtySuffix(i)}</span></span></label></li>`).join('')}</ul>
     ${rest.length ? `<p class="note">נשארים ברשימה: ${rest.map(i => esc(i.name)).join(', ')}</p>` : ''}
     ${scanButton('📷 צילום הקבלה – לזהות מה נקנה')}
     <div class="row-btns"><button class="btn primary" value="ok">אישור – קניתי</button><button class="btn" value="back">חזרה לקניות</button></div>`,
@@ -332,7 +340,7 @@ function startDelivery() {
     <label class="field">מאיפה<select name="chain">${CHAINS.map(c => `<option value="${c.id}"${best && best.chain.id === c.id ? ' selected' : ''}>${c.name}</option>`).join('')}<option value="other">אחר</option></select></label>
     <div class="row2"><label class="field">מתי מגיע<input type="date" name="date" required value="${dateOnly(t)}"></label><label class="field">שעה<input type="time" name="time" required value="10:00"></label></div>
     <p class="note">מה בהזמנה (אפשר להוריד סימון ממה שלא הוזמן):</p>
-    <ul class="list compact">${list.map(i => `<li><label class="check"><input type="checkbox" name="o" value="${i.id}" checked><span>${tileArt(i, true)}<span class="nm">${esc(i.name)}${i.qty > 1 ? ` ×${i.qty}` : ''}</span></span></label></li>`).join('')}</ul>
+    <ul class="list compact">${list.map(i => `<li><label class="check"><input type="checkbox" name="o" value="${i.id}" checked><span>${tileArt(i, true)}<span class="nm">${esc(i.name)}${qtySuffix(i)}</span></span></label></li>`).join('')}</ul>
     <p class="note">ביום המשלוח ב-20:00 תופיע תזכורת לבדוק שהגיע הכול.</p>
     <div class="row-btns"><button class="btn primary" value="ok">שמירה</button><button class="btn" value="cancel" formnovalidate>ביטול</button></div>`,
   (v, f) => {
@@ -389,7 +397,7 @@ function verifyOrder(id) {
   const its = Object.keys(o.items).map(x => S.items[x]).filter(Boolean);
   sheet(`<h3>📦 המשלוח מ${esc(o.chainName)}</h3>
     <p class="note">מה הגיע כמו שהוזמן? מה שלא מסומן חוזר לרשימה.</p>
-    <ul class="list compact">${its.map(i => `<li><label class="check"><input type="checkbox" name="v" value="${i.id}" checked><span>${tileArt(i, true)}<span class="nm">${esc(i.name)}${o.items[i.id] > 1 ? ` ×${o.items[i.id]}` : ''}</span></span></label></li>`).join('')}</ul>
+    <ul class="list compact">${its.map(i => `<li><label class="check"><input type="checkbox" name="v" value="${i.id}" checked><span>${tileArt(i, true)}<span class="nm">${esc(i.name)}${qtySuffix(i, o.items[i.id])}</span></span></label></li>`).join('')}</ul>
     <label class="field">היו החלפות או שינויים? (רשות)<input name="changes" placeholder="למשל: הביאו טופו של מותג אחר"></label>
     ${scanButton('📷 צילום הקבלה או המוצרים שהגיעו')}
     <div class="row-btns"><button class="btn primary" value="ok">אישור</button><button class="btn" value="later">אחר כך</button></div>`,
@@ -554,7 +562,7 @@ function onlineView() {
       <a class="sub" href="${t.chain.url.replace(/search\?.*$/, '')}" target="_blank" rel="noopener">לאתר ↗</a>
     </div>`).join('');
   const table = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>מוצר</th>${CHAINS.map(c => `<th style="--c:${c.color}">${c.name}</th>`).join('')}</tr></thead><tbody>
-    ${b.rows.map(r => `<tr><th>${tileArt(r.item, true)}<span>${esc(r.item.name)}${r.item.qty > 1 ? ` ×${r.item.qty}` : ''}</span></th>${CHAINS.map(c => {
+    ${b.rows.map(r => `<tr><th>${tileArt(r.item, true)}<span>${esc(r.item.name)}${qtySuffix(r.item)}</span></th>${CHAINS.map(c => {
       const x = r.cells[c.id], res = C.prices[r.item.id][c.id] || [];
       if (!x) return `<td class="none"><a href="${searchUrl(c, r.item)}" target="_blank" rel="noopener">לא נמצא ↗</a></td>`;
       return `<td class="${x.total === r.min ? 'min' : ''}"><div class="price">${money(x.total)}</div>
@@ -595,11 +603,13 @@ export function orderPlan(b, fees, { split = true } = {}) {
   return pairs[0] && pairs[0].cost < single.cost - SPLIT_MIN_SAVING ? { ...pairs[0], saving: single.cost - pairs[0].cost, single, singles } : { ...single, singles };
 }
 const SITE = { shufersal: 'https://www.shufersal.co.il/online/he/', rami: 'https://www.rami-levy.co.il/he/online', carrefour: 'https://www.carrefour.co.il/', hazi: 'https://shop.hazi-hinam.co.il/', hachishuk: 'https://hahishook.com/' };
+// כמות להוראה: במשקל – ק"ג (לבחור "לפי משקל" באתר), אחרת מספר יחידות/אריזות
+const amount = (i) => isKg(i) ? `${fmtQ(i.qty || 1)} ק"ג (במשקל – לא יחידות)` : `כמות ${fmtQ(i.qty || 1)}`;
 // taste: ההעדפות שכבר נלמדו מההזמנות הקודמות ברשת הזו. בלעדיהן (פעם ראשונה) – Claude סוקר את ההיסטוריה ומחזיר סיכום לשמירה.
 export function claudePrompt(chain, rows, extra = [], taste = '', address = '') {
   const lines = rows.map((r, k) => { const x = r.cells[chain.id], i = r.item;
-    return `${k + 1}. ${x.name}${x.unit ? ` (${x.unit})` : ''} – כמות ${i.qty || 1}${i.note ? ` – הערה: ${i.note}` : ''}`; });
-  const more = extra.map((i, k) => `${rows.length + k + 1}. ${i.q || i.name} – כמות ${i.qty || 1} (לא נמצא בהשוואה, לחפש בכל זאת)`);
+    return `${k + 1}. ${x.name}${x.unit ? ` (${x.unit})` : ''} – ${amount(i)}${i.note ? ` – הערה: ${i.note}` : ''}`; });
+  const more = extra.map((i, k) => `${rows.length + k + 1}. ${i.q || i.name} – ${amount(i)}${i.note ? ` – הערה: ${i.note}` : ''}`);
   const history = taste
     ? `ההעדפות שלנו (מההזמנות הקודמות שלנו): ${taste}
 העדף את המותגים והגדלים האלה כשהם מתאימים. אין צורך לעבור שוב על ההזמנות הקודמות.`
@@ -612,7 +622,7 @@ export function claudePrompt(chain, rows, extra = [], taste = '', address = '') 
 2. ${history.replace(/\n/g, '\n   ')}
 3. לכל מוצר ברשימה למטה, לפי הסדר:
    א. הקלד את שם המוצר בתיבת החיפוש של האתר.
-   ב. בחר את המוצר המתאים בתוצאות ולחץ על הכפתור "הוספה לסל" (או "+"), עד שהכמות בסל שווה לכמות שמצוינת.
+   ב. בחר את המוצר המתאים בתוצאות ולחץ על הכפתור "הוספה לסל" (או "+"), עד שהכמות בסל שווה לכמות שמצוינת. כשכתוב ק"ג – בחר באתר מכירה לפי משקל והגדר את המשקל, ולא מספר יחידות.
    ג. ודא שהסל התעדכן, ועבור מיד למוצר הבא – בלי לחכות לאישור שלי.
    ד. אם יש מבצע על המוצר או על חלופה שווה (1+1, מותג אחר שאנחנו קונים) – העדף אותו.
    ה. אם אין התאמה מדויקת – בחר את החלופה הכי דומה (אותו סוג, גודל דומה). אם באמת לא ברור מה לבחור – דלג, ותשאל אותי על כל הספקות יחד בסוף.
@@ -750,7 +760,7 @@ function branchView() {
     return `<div class="chain${plan && ch.id === plan.chains[0].id ? ' best' : ''}" style="--c:${ch.color}"><div class="chain-h"><b>${ch.name}</b>${plan && ch.id === plan.chains[0].id ? '<span class="tag">מומלץ</span>' : ''}</div>
       <div class="sum">${money(sum)}</div><div class="sub">נמצאו ${found.length} מתוך ${b.rows.length}${found.filter(r => r.cells[ch.id].promo).length ? ` · ${found.filter(r => r.cells[ch.id].promo).length} במבצע` : ''}</div></div>`; }).join('');
   const table = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>מוצר</th>${chains.map(c => `<th style="--c:${c.color}">${c.short}</th>`).join('')}</tr></thead><tbody>
-    ${b.rows.map(r => `<tr><th>${tileArt(r.item, true)}<span>${esc(r.item.name)}${r.item.qty > 1 ? ` ×${r.item.qty}` : ''}</span></th>${chains.map(c => {
+    ${b.rows.map(r => `<tr><th>${tileArt(r.item, true)}<span>${esc(r.item.name)}${qtySuffix(r.item)}</span></th>${chains.map(c => {
       const x = r.cells[c.id], res = (C.prices[r.item.id] || {})[c.id] || [];
       if (!x) return '<td class="none">לא נמצא</td>';
       return `<td class="${x.total === r.min ? 'min' : ''}"><div class="price">${money(x.total)}</div>
@@ -912,7 +922,7 @@ function receiptSheet(res, opts) {
 const VOICE_SCHEMA = {
   type: 'object', additionalProperties: false, required: ['actions'],
   properties: { actions: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['op', 'id', 'name', 'qty'],
-    properties: { op: { type: 'string', enum: ['need', 'remove', 'qty'] }, id: { type: 'string' }, name: { type: 'string' }, qty: { type: 'integer' } } } } }
+    properties: { op: { type: 'string', enum: ['need', 'remove', 'qty'] }, id: { type: 'string' }, name: { type: 'string' }, qty: { type: 'number' } } } } }
 };
 const HE_NUM = { 'אחד': 1, 'אחת': 1, 'שניים': 2, 'שתיים': 2, 'שני': 2, 'שתי': 2, 'שלוש': 3, 'שלושה': 3, 'ארבע': 4, 'ארבעה': 4, 'חמש': 5, 'חמישה': 5, 'שש': 6, 'שישה': 6, 'שבע': 7, 'שבעה': 7, 'שמונה': 8, 'תשע': 9, 'תשעה': 9, 'עשר': 10, 'עשרה': 10, 'זוג': 2 };
 const REMOVE_RE = /(תוריד|להוריד|תורידי|תמחק|למחוק|תמחקי|לא צריך|לא צריכים|יש כבר|כבר יש|קנינו|בלי)/;
@@ -920,24 +930,43 @@ const REMOVE_RE = /(תוריד|להוריד|תורידי|תמחק|למחוק|ת�
 export function parseVoiceLocal(text, products) {
   const out = [];
   let mode = 'need';
-  for (let part of String(text).split(/[,.;\n]+|\s+וגם\s+|\s+ו(?=[֐-׿]{2})/)) {
+  // מוצרים קיימים, מהשם הארוך לקצר (כדי ש"עגבניות שרי" ייתפס לפני "עגבניות")
+  const known = products.map(p => ({ p, n: norm(p.name) })).filter(x => x.n).sort((a, b) => b.n.length - a.n.length);
+  for (let part of String(text).split(/[,.;\n]+|\s+וגם\s+/)) {
     part = part.trim(); if (!part) continue;
     if (REMOVE_RE.test(part)) mode = 'remove'; else if (/(חסר|צריך|תוסיף|להוסיף|תוסיפי|נגמר)/.test(part)) mode = 'need';
-    const clean = (' ' + part.replace(REMOVE_RE, ' ') + ' ').replace(/(?<=\s)(חסר|חסרים|חסרה|צריך|צריכים|תוסיף|תוסיפי|להוסיף|נגמר|נגמרו|את|גם|עוד|לרשימה|מהרשימה|כמות|יחידות|של)(?=\s)/g, ' ');
-    let qty = 0;
-    const d = clean.match(/\d+/); if (d) qty = Number(d[0]);
-    for (const [w, n] of Object.entries(HE_NUM)) if (new RegExp(`(^|\\s)${w}(\\s|$)`).test(clean)) qty = qty || n;
-    const words = norm(clean.replace(/\d+/g, ' ')).split(' ').filter(w => w.length > 1 && !HE_NUM[w]);
-    if (!words.length) continue;
-    const phrase = words.join(' ');
-    let best = null, bestSc = 0;
-    for (const p of products) {
-      const pn = norm(p.name);
-      const sc = pn === phrase ? 100 : words.filter(w => pn.includes(w) || pn.includes(w.replace(/^ה/, ''))).length / Math.max(words.length, pn.split(' ').length);
-      if (sc > bestSc) { best = p; bestSc = sc; }
+    let rest = ' ' + norm((' ' + part.replace(REMOVE_RE, ' ') + ' ').replace(/(?<=\s)(חסר|חסרים|חסרה|צריך|צריכים|תוסיף|תוסיפי|להוסיף|נגמר|נגמרו|את|גם|עוד|לרשימה|מהרשימה|כמות|יחידות|של)(?=\s)/g, ' ')) + ' ';
+    // כמות: "שתי ביצים", "3 עגבניות", "קילו עגבניות", "חצי קילו"
+    const pieces = [];
+    for (const { p, n } of known) {
+      const variants = [n, n.replace(/^ה/, ''), 'ה' + n, 'ו' + n, 'וה' + n];
+      for (const v of variants) {
+        const at = rest.indexOf(' ' + v + ' ');
+        if (at < 0) continue;
+        pieces.push({ at, p });
+        rest = rest.slice(0, at) + ' ' + '\u0000'.repeat(v.length) + ' ' + rest.slice(at + v.length + 2);
+        break;
+      }
     }
-    if (best && bestSc >= 0.5) out.push({ op: mode === 'remove' ? 'remove' : (qty && best.need ? 'qty' : 'need'), id: best.id, name: best.name, qty: qty || 0 });
-    else if (mode !== 'remove') out.push({ op: 'need', id: '', name: phrase, qty: qty || 0 });
+    // מה שנשאר (מילים רצופות שלא מוצר קיים) = מוצר חדש
+    for (const seg of rest.split(/\u0000+/)) {
+      const words = seg.trim().split(' ').map(w => w.replace(/^ו(?=[\u0590-\u05FF]{2})/, '')).filter(w => w.length > 1 && !HE_NUM[w] && !/^\d+$/.test(w) && !['קילו', 'חצי', 'גרם', 'גם'].includes(w));
+      if (words.length && mode !== 'remove') pieces.push({ at: rest.indexOf(seg), name: words.join(' ') });
+    }
+    pieces.sort((a, b) => a.at - b.at);
+    // כמות לכל מוצר: המספר שנאמר ממש לפניו
+    const raw = ' ' + norm(part) + ' ';
+    for (const pc of pieces) {
+      const nm = pc.p ? norm(pc.p.name) : pc.name;
+      const idx = raw.indexOf(nm.split(' ')[0]);
+      const before = idx > 0 ? raw.slice(Math.max(0, idx - 14), idx).trim().split(' ').slice(-2).join(' ') : '';
+      let qty = 0;
+      const d = before.match(/(\d+(?:\.\d+)?)\s*(קילו|ק"ג)?$/); if (d) qty = Number(d[1]);
+      if (/חצי קילו$/.test(before)) qty = 0.5; else if (/קילו$/.test(before) && !qty) qty = 1;
+      const w = (before.split(' ').pop() || '').replace(/^ו/, ''); if (!qty && HE_NUM[w]) qty = HE_NUM[w];
+      if (pc.p) out.push({ op: mode === 'remove' ? 'remove' : (qty && pc.p.need ? 'qty' : 'need'), id: pc.p.id, name: pc.p.name, qty });
+      else out.push({ op: 'need', id: '', name: pc.name, qty });
+    }
   }
   return out;
 }
@@ -945,19 +974,22 @@ async function parseVoice(text) {
   const products = live();
   try {
     const prompt = `VOICE COMMANDS for a family's Hebrew shopping list. Turn what was said into actions on the list.
-op "need": the item is missing / should be added (qty if a number was said, else 0). op "remove": take it off the list (said they have it, bought it, or asked to remove). op "qty": change the quantity of an item already on the list.
+IMPORTANT: speech recognition gives no punctuation – split the words into SEPARATE products (e.g. "כרוב פטריות גזר" = three products), and always prefer an existing product from the list (match spelling variants, singular/plural, with/without ה or ו) over creating a new one. Only use id "" for something that really is not in the list.
+op "need": the item is missing / should be added (qty if a number was said, else 0; for products sold by weight, qty is in kg – "קילו" = 1, "חצי קילו" = 0.5). op "remove": take it off the list (said they have it, bought it, or asked to remove). op "qty": change the quantity of an item already on the list.
 id: the matching product id from the list below, or "" if it is a new product (then name = the product name as said, cleaned up). name: the product's name. Never invent products that were not said. Ignore filler words.
 
 What was said: "${text.replace(/"/g, "'")}"
 
 Products (id: name${products.some(p => p.need) ? ' – [on list ×qty]' : ''}):
-${products.map(p => `${p.id}: ${p.name}${p.need ? ` [on list ×${p.qty || 1}]` : ''}`).join('\n')}`;
+${products.map(p => `${p.id}: ${p.name}${isKg(p) ? ' (by weight, kg)' : ''}${p.need ? ` [on list ×${p.qty || 1}]` : ''}`).join('\n')}`;
     const r = await fetch(AI_SERVER + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
       body: JSON.stringify({ model: 'claude-sonnet-4-6', max_tokens: 2000, output_config: { format: { type: 'json_schema', schema: VOICE_SCHEMA } }, messages: [{ role: 'user', content: prompt }] }) });
     const msg = await r.json();
     if (!r.ok || msg.stop_reason === 'refusal') throw new Error('ai');
     const res = JSON.parse((msg.content || []).filter(b => b.type === 'text').map(b => b.text).join(''));
-    return (res.actions || []).filter(a => a && (a.id ? S.items[a.id] && !S.items[a.id].deleted : a.name && a.op === 'need'));
+    const acts = (res.actions || []).filter(a => a && (a.id ? S.items[a.id] && !S.items[a.id].deleted : a.name && a.op === 'need'));
+    acts.ai = true;
+    return acts;
   } catch (e) {
     return parseVoiceLocal(text, products);
   }
@@ -993,9 +1025,9 @@ async function runVoice(text) {
   if (!acts.length) { const dlg = $('#sheet'); dlg.onclose = null; dlg.close(); toast('לא הבנתי איזה מוצרים. אפשר לנסות שוב'); return; }
   const label = (a) => { const i = a.id && S.items[a.id];
     if (a.op === 'remove') return `➖ להוריד מהרשימה: <b>${esc(i ? i.name : a.name)}</b>`;
-    if (a.op === 'qty') return `🔢 <b>${esc(i ? i.name : a.name)}</b>: כמות ${a.qty || 1}`;
-    return `➕ חסר: <b>${esc(i ? i.name : a.name)}</b>${a.qty > 1 ? ` ×${a.qty}` : ''}${i ? '' : ' <small>(מוצר חדש)</small>'}`; };
-  sheet(`<h3>🎤 לעדכן את הרשימה?</h3><p class="note">"${esc(text)}"</p>
+    if (a.op === 'qty') return `🔢 <b>${esc(i ? i.name : a.name)}</b>: ${i && isKg(i) ? qtyLabel(i, a.qty || 1) : 'כמות ' + (a.qty || 1)}`;
+    return `➕ חסר: <b>${esc(i ? i.name : a.name)}</b>${a.qty ? qtySuffix(i || {}, a.qty) : ''}${i ? '' : ' <small>(מוצר חדש)</small>'}`; };
+  sheet(`<h3>🎤 לעדכן את הרשימה?</h3><p class="note">"${esc(text)}"${acts.ai ? '' : ' · <small>(פענוח בסיסי – Claude לא היה זמין)</small>'}</p>
     <ul class="list compact">${acts.map((a, k) => `<li><label class="check"><input type="checkbox" name="a" value="${k}" checked><span><span class="nm">${label(a)}</span></span></label>
       ${!a.id && a.op === 'need' ? `<select name="kind${k}" aria-label="חד פעמי או קבוע"><option value="once">חד פעמי</option><option value="fixed">קבוע</option></select>` : ''}</li>`).join('')}</ul>
     <div class="row-btns"><button class="btn primary" value="ok">עדכון</button><button class="btn" value="again" formnovalidate>להקליט שוב</button><button class="btn ghost" value="cancel" formnovalidate>ביטול</button></div>`,
@@ -1006,7 +1038,7 @@ async function runVoice(text) {
     for (const k of [...f.querySelectorAll('input[name=a]:checked')].map(x => Number(x.value))) {
       const a = acts[k], i = a.id && S.items[a.id]; n++;
       if (a.op === 'remove' && i) S.items[i.id] = { ...i, need: false, got: false, qty: 1, at: now() };
-      else if (i) S.items[i.id] = { ...i, need: true, qty: Math.max(1, Math.min(99, a.qty || (a.op === 'qty' ? 1 : i.qty || 1))), snooze: 0, by: i.need ? i.by : me(), at: now() };
+      else if (i) S.items[i.id] = { ...i, need: true, qty: clampQty(i, a.qty || (a.op === 'qty' ? 1 : i.qty || 1)), snooze: 0, by: i.need ? i.by : me(), at: now() };
       else if (a.name) {
         const nid = 'u' + now().toString(36) + Math.random().toString(36).slice(2, 5);
         S.items[nid] = { id: nid, name: a.name, kind: (f['kind' + k] && f['kind' + k].value) || 'once', cat: 'pantry', emoji: guessEmoji(a.name), q: '', note: '', count: 0, need: true, qty: Math.max(1, a.qty || 1), got: false, hist: [], by: me(), at: now() };
@@ -1245,6 +1277,10 @@ function openEditor(id, name = '') {
       <label><input type="radio" name="kind" value="once" required${it.kind === 'once' ? ' checked' : ''}><span>חד פעמי<small>יורד אחרי שקונים</small></span></label>
       <label><input type="radio" name="kind" value="fixed" required${it.kind === 'fixed' || (!isNew && !it.kind) ? ' checked' : ''}><span>קבוע<small>נשאר במסך "מה חסר"</small></span></label>
     </fieldset>
+    <fieldset class="seg"><legend>קונים…</legend>
+      <label><input type="radio" name="unit" value="unit"${isKg(it) ? '' : ' checked'}><span>ביחידות<small>אריזות / יחידות</small></span></label>
+      <label><input type="radio" name="unit" value="kg"${isKg(it) ? ' checked' : ''}><span>במשקל<small>ק״ג</small></span></label>
+    </fieldset>
     <label class="field">קטגוריה<select name="cat">${CATS.map(c => `<option value="${c.id}"${c.id === it.cat ? ' selected' : ''}>${c.icon} ${esc(c.name)}</option>`).join('')}</select></label>
     <label class="field">סמל (אימוג'י)<input name="emoji" value="${esc(it.emoji || '')}" maxlength="4" placeholder="${catOf(it.cat).icon}"></label>
     <label class="field">מה לחפש באתרי הרשתות<input name="q" value="${esc(it.q || '')}" placeholder="${esc(it.name || 'למשל: חלב 3% 1 ליטר')}"></label>
@@ -1260,7 +1296,7 @@ function openEditor(id, name = '') {
     if (v === 'delete') { touch(id, { deleted: true, need: false }); toast('נמחק. אפשר להחזיר מההגדרות'); return; }
     if (v !== 'save') return;
     const nm = form.name.value.trim(); if (!nm) return;
-    const data = { name: nm, kind: form.kind.value || 'fixed', cat: form.cat.value, emoji: form.emoji.value.trim() || guessEmoji(nm), q: form.q.value.trim(), note: form.note.value.trim() };
+    const data = { name: nm, kind: form.kind.value || 'fixed', unit: form.unit.value || 'unit', cat: form.cat.value, emoji: form.emoji.value.trim() || guessEmoji(nm), q: form.q.value.trim(), note: form.note.value.trim() };
     if (isNew) {
       const nid = 'u' + now().toString(36) + Math.random().toString(36).slice(2, 5);
       S.items[nid] = { id: nid, ...data, count: 0, need: true, qty: 1, got: false, hist: [], by: me(), at: now() };
@@ -1283,7 +1319,7 @@ function toast(t, action) {
 
 function shareText() {
   const groups = CATS.map(c => ({ c, list: needed().filter(i => i.cat === c.id) })).filter(g => g.list.length);
-  return 'רשימת קניות 🛒\n' + groups.map(g => `\n${g.c.icon} ${g.c.name}\n` + g.list.map(i => `• ${i.name}${i.qty > 1 ? ' ×' + i.qty : ''}${i.note ? ' (' + i.note + ')' : ''}`).join('\n')).join('\n');
+  return 'רשימת קניות 🛒\n' + groups.map(g => `\n${g.c.icon} ${g.c.name}\n` + g.list.map(i => `• ${i.name}${qtySuffix(i)}${i.note ? ' (' + i.note + ')' : ''}`).join('\n')).join('\n');
 }
 async function share(text) {
   if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
@@ -1327,7 +1363,7 @@ document.addEventListener('click', (e) => {
   else if (d.cat !== undefined && t.classList.contains('chip')) { catFilter = d.cat; render(); }
   else if (d.add !== undefined) openEditor('new', d.add);
   else if (d.edit) openEditor(d.edit);
-  else if (d.qty) { const i = S.items[d.qty]; touch(d.qty, { qty: Math.max(1, Math.min(99, (i.qty || 1) + Number(d.d))) }); }
+  else if (d.qty) { const i = S.items[d.qty]; touch(d.qty, { qty: clampQty(i, (i.qty || 1) + Number(d.d) * (isKg(i) ? 0.5 : 1)) }); }
   else if (d.cart) {
     const i = S.items[d.cart];
     if (!i.got) { S.trail = S.trail || []; if (S.trail[S.trail.length - 1] !== i.cat) S.trail.push(i.cat); }
@@ -1368,7 +1404,8 @@ document.addEventListener('click', (e) => {
     const ta = $(`textarea[data-prompt="${d.gemini}"]`);
     ta.select(); try { document.execCommand('copy'); } catch (e) { /* ננסה גם את ה-API */ }
     if (navigator.clipboard) navigator.clipboard.writeText(ta.value).catch(() => {});
-    window.open('https://gemini.google.com/app', '_blank', 'noopener');
+    // ?q= – אם Gemini תומך בזה, ההוראה כבר תופיע בתיבה; אם לא, היא בלוח ומדביקים
+    window.open('https://gemini.google.com/app?q=' + encodeURIComponent(ta.value.slice(0, 3500)), '_blank', 'noopener');
     toast('ההוראה הועתקה – להדביק ב-Gemini ולהדליק את מצב הסוכן');
   }
   else if (d.copyPrompt) {

@@ -303,7 +303,8 @@ assert.match(await a.locator('.checked').textContent(), /נבדק עכשיו/);
 // תיבת ההוראה ל-Claude in Chrome: רשת אחת (רמי לוי 100 מול חצי חינם 102), עם המוצרים המדויקים
 assert.match(await a.locator('.claude').textContent(), /הזמנה אחת ברמי לוי/);
 const prompt = await a.locator('textarea[data-prompt="rami"]').inputValue();
-assert.match(prompt, /rami-levy\.co\.il[\s\S]*אל תמשיך לתשלום ואל תשלים את ההזמנה[\s\S]*ביצים L rami – כמות 2[\s\S]*טופו rami – כמות 1[\s\S]*במבה – כמות 1 \(לא נמצא בהשוואה/);
+assert.match(prompt, /rami-levy\.co\.il[\s\S]*אל תמשיך לתשלום ואל תשלים את ההזמנה[\s\S]*ביצים L rami – כמות 2[\s\S]*טופו rami – כמות 1[\s\S]*במבה – כמות 1$/m);
+assert.doesNotMatch(prompt, /לא נמצא בהשוואה/);
 assert.match(prompt, /עבור על ההזמנות הקודמות שלנו[\s\S]*העדפות:[\s\S]*"הוספה לסל"[\s\S]*בלי לחכות לאישור שלי[\s\S]*מבצע[\s\S]*תשאל אותי על כל הספקות יחד בסוף/);
 // כתובת המשלוח מההגדרות נכנסת להוראה
 assert.doesNotMatch(prompt, /כתובת המשלוח/);
@@ -537,6 +538,15 @@ await a.locator('#sheet').getByRole('button', { name: 'עדכון' }).click();
 await a.waitForFunction(() => !JSON.parse(localStorage.getItem('shop-state-v2')).items.milk.need);
 const local = await a.evaluate(async () => { const m = await import('./app.js'); return m.parseVoiceLocal('חסר עגבניות שרי ושלוש ביצים, תוריד טופו', [{ id: 'cherry', name: 'עגבניות שרי' }, { id: 'eggs', name: 'ביצים', need: false }, { id: 'tofu', name: 'טופו' }, { id: 'tomatoes', name: 'עגבניות' }]); });
 assert.deepEqual(local.map(x => [x.op, x.id, x.qty]), [['need', 'cherry', 0], ['need', 'eggs', 3], ['remove', 'tofu', 0]]);
+// בלי פסיקים (כמו שזיהוי הדיבור מחזיר): כל מוצר בנפרד, מוצרים קיימים מסומנים ולא נוספים כחדשים
+const vsplit = await a.evaluate(async () => { const m = await import("./app.js"); const P = [{ id: 'cabbage', name: 'כרוב' }, { id: 'mushrooms', name: 'פטריות' }, { id: 'tomatoes', name: 'עגבניות' }, { id: 'milk', name: 'חלב' }];
+  return [m.parseVoiceLocal('כרוב פטריות גזר', P), m.parseVoiceLocal('חסר קילו עגבניות וגזר', P), m.parseVoiceLocal('תוריד את הפטריות והכרוב', P)]; });
+assert.deepEqual(vsplit[0].map(x => [x.op, x.id, x.name]), [['need', 'cabbage', 'כרוב'], ['need', 'mushrooms', 'פטריות'], ['need', '', 'גזר']]);
+assert.deepEqual(vsplit[1].map(x => [x.id, x.name, x.qty]), [['tomatoes', 'עגבניות', 1], ['', 'גזר', 0]]);
+assert.deepEqual(vsplit[2].map(x => [x.op, x.id]), [['remove', 'mushrooms'], ['remove', 'cabbage']]);
+// במשקל: עגבניות בק"ג, ובהוראה לסוכן "ק"ג (במשקל)"
+const kg = await a.evaluate(async () => { const m = await import('./app.js'); return [m.isKg({ id: 'tomatoes' }), m.isKg({ id: 'eggs' }), m.qtyLabel({ id: 'tomatoes', qty: 1.5 }), m.qtyLabel({ id: 'eggs', qty: 2 }), m.isKg({ id: 'eggs', unit: 'kg' })]; });
+assert.deepEqual(kg, [true, false, '1.5 ק״ג', '×2', true]);
 // משתמש חדש: מסך כניסה, ואחריו הצעה להעלות את צ'אט הווטסאפ
 const fresh = await phone('דנה', { user: null });
 await fresh.goto(BASE);
