@@ -19,7 +19,17 @@ async function findServer() {
   }
   return false;
 }
-const KEY = 'shop-state-v2';
+// משתמשים: בלי סיסמה. נבחר פעם אחת ונזכר במכשיר (shop-user). מכשיר שכבר היו בו נתונים לפני שהיו משתמשים = "main".
+export const USER = (() => {
+  let u = null;
+  try {
+    u = JSON.parse(localStorage.getItem('shop-user') || 'null');
+    if (!u && localStorage.getItem('shop-state-v2')) { u = { id: 'main', name: 'הבית של יובל' }; localStorage.setItem('shop-user', JSON.stringify(u)); }
+  } catch (e) { /* חסום */ }
+  return u && u.id ? u : null;
+})();
+const KEY = !USER || USER.id === 'main' ? 'shop-state-v2' : 'shop-state-v2:' + USER.id;
+const UQ = '?u=' + (USER ? USER.id : 'main');
 const POLL_MS = 10000;
 const USE_AI = false;   // הניתוח של Claude (/advice) כבוי בינתיים; ההמלצה לפי מחיר, סל משותף ומשלוח
 const DAY = 86400000;
@@ -71,8 +81,10 @@ const S = store.get(KEY) || {};
 for (const k of ['items', 'prefs', 'fees', 'orders', 'meta']) S[k] = S[k] || {};
 S.compare = S.compare || null;
 // היסטוריית הקנייה מתחילה מהימים שבהם המוצר הופיע בקבוצה (בצהריים, שעון מקומי)
-const seenHist = (id) => (SEEN[id] || []).map(d => new Date(d + 'T12:00:00').getTime());
-for (const p of PRODUCTS) {
+// (רק לרשימה המקורית – למשתמשים אחרים זו לא ההיסטוריה שלהם)
+const seenHist = (id) => USER && USER.id !== 'main' ? [] : (SEEN[id] || []).map(d => new Date(d + 'T12:00:00').getTime());
+// רשימת ברירת המחדל (המוצרים של "main") – רק למי שלא בנה רשימה מהצ'אט שלו
+if (!(S.meta.catalog && S.meta.catalog.src === 'chat')) for (const p of PRODUCTS) {
   if (!S.items[p.id]) S.items[p.id] = { ...p, kind: 'fixed', need: false, qty: 1, got: false, hist: seenHist(p.id), at: 0 };
   else if (!S.items[p.id].hist) S.items[p.id].hist = seenHist(p.id);
 }
@@ -129,21 +141,22 @@ function merge(remote) {
 }
 function scheduleSync() { dirty = true; clearTimeout(syncTimer); syncTimer = setTimeout(sync, 800); }
 async function sync() {
+  if (!USER) return;
   if (syncing) { clearTimeout(syncTimer); syncTimer = setTimeout(sync, 800); return; }
   syncing = true;
   let send = false, sendCompare = false;
   try {
     send = dirty; dirty = false;
     sendCompare = compareDirty; compareDirty = false;
-    if (sendCompare && S.compare) await fetch(SERVER + '/compare', { method: 'PUT', body: JSON.stringify(S.compare) }).then(r => { if (!r.ok) throw new Error(r.status); });
+    if (sendCompare && S.compare) await fetch(SERVER + '/compare' + UQ, { method: 'PUT', body: JSON.stringify(S.compare) }).then(r => { if (!r.ok) throw new Error(r.status); });
     const body = { items: Object.fromEntries(Object.entries(S.items).filter(([, i]) => i.at)), prefs: S.prefs, fees: S.fees, orders: S.orders, meta: S.meta };
-    const r = send ? await fetch(SERVER + '/list', { method: 'PUT', body: JSON.stringify(body) }) : await fetch(SERVER + '/list');
+    const r = send ? await fetch(SERVER + '/list' + UQ, { method: 'PUT', body: JSON.stringify(body) }) : await fetch(SERVER + '/list' + UQ);
     if (!r.ok) throw new Error(r.status);
     const remote = await r.json();
     let changed = merge(remote);
     // מכשיר אחר חיפש מחירים: מביאים את ההשוואה שלו
     if ((remote.compareAt || 0) > ((S.compare && S.compare.at) || 0)) {
-      const c = await fetch(SERVER + '/compare').then(x => x.ok ? x.json() : null);
+      const c = await fetch(SERVER + '/compare' + UQ).then(x => x.ok ? x.json() : null);
       if (c && c.at > ((S.compare && S.compare.at) || 0)) { S.compare = c; changed = true; }
     }
     store.set(KEY, S);
@@ -167,6 +180,7 @@ function tileArt(i, small = false) {
   return `<span class="art${img ? ' img' : ''}${small ? ' sm' : ''}" style="--c:${c.color}">${img}<b>${i.emoji || c.icon}</b></span>`;
 }
 function render() {
+  if (!USER) return;
   document.body.dataset.view = view;
   document.body.dataset.shopping = S.mode === 'shop' ? '1' : '';
   const n = needed().length;
@@ -1002,6 +1016,182 @@ async function runVoice(text) {
   });
 }
 
+// ---------- כניסה: משתמשים בלי סיסמה ----------
+async function fetchUsers() {
+  for (let k = 0; k < 2; k++) {
+    try { const r = await fetch(SERVER + '/users', { signal: AbortSignal.timeout(6000) }); if (r.ok) return (await r.json()).users || []; } catch (e) { /* לא עונה */ }
+    if (!(await findServer())) break;
+  }
+  return null;
+}
+function enterAs(u, isNew) {
+  try { localStorage.setItem('shop-user', JSON.stringify({ id: u.id, name: u.name })); if (isNew) localStorage.setItem('shop-onboard', u.id); } catch (e) { /* חסום */ }
+  location.reload();
+}
+async function loginView() {
+  document.body.dataset.view = 'login';
+  const main = $('main');
+  const draw = (users) => {
+    main.innerHTML = `<section class="hero login"><img src="icon.svg" alt="" class="login-logo"><h1>קניות בבית</h1><p>מי נכנס? אין סיסמה – ובפעם הבאה המכשיר כבר יזכור אותך.</p></section>
+      ${users && users.length ? `<div class="card"><h3>משתמשים קיימים</h3><div class="user-list">${users.map(u => `<button class="btn user-btn" data-login="${esc(u.id)}" data-name="${esc(u.name)}">👤 ${esc(u.name)}</button>`).join('')}</div></div>` : ''}
+      <div class="card"><h3>משתמש חדש</h3>
+        <label class="field">השם (של הבית או שלך)<input id="new-user" placeholder="למשל: משפחת כהן" autocomplete="off" maxlength="40"></label>
+        <button class="btn primary wide" data-new-user>כניסה</button>
+        <p class="note">אחרי הכניסה אפשר להעלות את צ'אט הקניות מהווטסאפ, והאפליקציה תבנה ממנו את הרשימה הקבועה שלך.</p></div>
+      ${users === null ? '<p class="note">אין חיבור לשרת כרגע – משתמש חדש יישמר בטלפון ויסתנכרן כשהחיבור יחזור.</p>' : ''}`;
+  };
+  draw([]);
+  draw(await fetchUsers());
+  main.onclick = async (e) => {
+    const t = e.target.closest('button'); if (!t) return;
+    if (t.dataset.login) enterAs({ id: t.dataset.login, name: t.dataset.name }, false);
+    if ('newUser' in t.dataset) {
+      const name = $('#new-user').value.trim();
+      if (!name) { $('#new-user').focus(); return; }
+      t.disabled = true;
+      try {
+        const r = await fetch(SERVER + '/users', { method: 'POST', body: JSON.stringify({ name }) });
+        const d = await r.json();
+        if (!r.ok || !d.id) throw new Error('x');
+        enterAs(d, !d.existing);
+      } catch (err) { enterAs({ id: 'l' + Math.random().toString(36).slice(2, 10), name }, true); }
+    }
+  };
+  $('main').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'new-user') $('[data-new-user]').click(); });
+}
+function switchUser() {
+  if (!confirm('לצאת מהמשתמש הזה? הרשימה נשמרת, ואפשר לחזור אליה מהמסך הראשון.')) return;
+  try { localStorage.removeItem('shop-user'); } catch (e) { /* חסום */ }
+  location.reload();
+}
+
+// ---------- בניית הרשימה מצ'אט הווטסאפ ----------
+// ייצוא צ'אט (בלי מדיה) נותן קובץ txt, או zip שיש בו txt (באייפון). קוראים את השורות, סופרים כל שורה פעם אחת ביום,
+// Claude מאחד כתיבים שונים ("תפוא" = "תפוחי אדמה") ומסנן מה שלא מוצר, ונשארים מוצרים שהופיעו ב-3 ימים לפחות.
+const WA_LINE = /^\[?(\d{1,2})[./](\d{1,2})[./](\d{2,4}),?\s+\d{1,2}:\d{2}(?::\d{2})?(?:\s*[AP]M)?\]?\s*(?:-\s*)?([^:]{1,40}):\s?(.*)$/;
+export function parseWhatsApp(text) {
+  const days = new Map();   // שורה → קבוצת ימים
+  let day = null;
+  const skip = /(<המדיה לא נכללה>|<Media omitted>|ההודעה הזו נמחקה|מחקת את ההודעה|This message was deleted|image omitted|‎)/;
+  for (const raw of String(text).replace(/\r/g, '').split('\n')) {
+    const line = raw.replace(/[‎‏‪-‮]/g, '');
+    const m = line.match(WA_LINE);
+    let msg;
+    if (m) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; day = `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; msg = m[5]; }
+    else if (/^\[?\d{1,2}[./]\d{1,2}[./]\d{2,4}/.test(line)) continue;   // הודעת מערכת
+    else msg = line;
+    if (!day || !msg || skip.test(msg)) continue;
+    const t = msg.replace(/[*_~]/g, '').replace(/^[\s\-–•·:]+|[\s?!.,:]+$/g, '').trim();
+    if (t.length < 2 || t.length > 40 || t.split(/\s+/).length > 6 || !/[֐-׿a-zA-Z]/.test(t)) continue;
+    if (!days.has(t)) days.set(t, new Set());
+    days.get(t).add(day);
+  }
+  return days;
+}
+// zip של ייצוא מהאייפון: מוצאים את קובץ ה-txt ופותחים אותו (deflate) עם DecompressionStream של הדפדפן
+async function unzipText(buf) {
+  const v = new DataView(buf);
+  for (let i = 0; i + 30 < buf.byteLength;) {
+    if (v.getUint32(i, true) !== 0x04034b50) break;
+    const method = v.getUint16(i + 8, true), size = v.getUint32(i + 18, true), nl = v.getUint16(i + 26, true), xl = v.getUint16(i + 28, true);
+    const name = new TextDecoder().decode(new Uint8Array(buf, i + 30, nl));
+    const start = i + 30 + nl + xl, data = new Uint8Array(buf, start, size);
+    if (/\.txt$/i.test(name)) {
+      if (method === 0) return new TextDecoder().decode(data);
+      const out = await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+      return new TextDecoder().decode(out);
+    }
+    i = start + size;
+  }
+  throw new Error('no txt in zip');
+}
+export async function readChatFile(file) {
+  const buf = await file.arrayBuffer();
+  const head = new Uint8Array(buf, 0, 2);
+  return head[0] === 0x50 && head[1] === 0x4b ? unzipText(buf) : new TextDecoder().decode(buf);
+}
+const CHAT_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['products'],
+  properties: { products: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['name', 'cat', 'emoji', 'q', 'variants'],
+    properties: { name: { type: 'string' }, cat: { type: 'string', enum: CATS.map(c => c.id) }, emoji: { type: 'string' }, q: { type: 'string' }, variants: { type: 'array', items: { type: 'string' } } } } } }
+};
+async function analyzeChat(text) {
+  const days = parseWhatsApp(text);
+  const lines = [...days.entries()].sort((a, b) => b[1].size - a[1].size).slice(0, 600);
+  if (!lines.length) throw new Error('empty');
+  let products = null;
+  try {
+    const prompt = `These are short lines from a family's WhatsApp shopping group in Israel (Hebrew), each with the number of different days it was written.
+Group the lines that mean the same grocery, household or pharmacy product (spelling variants and typos, singular/plural, with or without a quantity or brand, e.g. "תפוא" = "תפוחי אדמה", "בזילוקום" = "בזיליקום").
+Leave out lines that are not products to buy: conversation, questions, plans, travel packing, clothes and gadgets that are not regular shopping.
+For each product: name – a clear, short Hebrew name; cat – one of: ${CATS.map(c => `${c.id} (${c.name})`).join(', ')}; emoji – one fitting emoji; q – a good search term for supermarket websites; variants – the exact lines from the list that belong to it (copy them exactly).
+Only include products that appear in the list. Do not invent.
+
+Lines (days × line):
+${lines.map(([t, d]) => `${d.size} × ${t}`).join('\n')}`;
+    const r = await fetch(AI_SERVER + '/v1/messages', { method: 'POST', headers: { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({ model: AI_MODEL, max_tokens: 16000, output_config: { effort: 'medium', format: { type: 'json_schema', schema: CHAT_SCHEMA } }, messages: [{ role: 'user', content: prompt }] }) });
+    const msg = await r.json();
+    if (!r.ok || msg.stop_reason === 'refusal' || msg.stop_reason === 'max_tokens') throw new Error('ai');
+    products = JSON.parse((msg.content || []).filter(b => b.type === 'text').map(b => b.text).join('')).products || [];
+  } catch (e) { products = null; }
+  // בלי Claude: כל שורה שחוזרת על עצמה היא מוצר
+  if (!products) products = lines.filter(([, d]) => d.size >= 3).map(([t]) => ({ name: t, cat: 'pantry', emoji: guessEmoji(t), q: t, variants: [t] }));
+  // את הספירה עושים כאן, לפי הימים של השורות עצמן (לא סומכים על מספר שהמודל כתב)
+  return products.map(p => {
+    const set = new Set();
+    for (const v of p.variants || []) for (const d of days.get(v) || []) set.add(d);
+    return { name: String(p.name).trim().slice(0, 40), cat: CATS.some(c => c.id === p.cat) ? p.cat : 'pantry', emoji: String(p.emoji || '').slice(0, 4) || guessEmoji(p.name), q: String(p.q || p.name).slice(0, 50), count: set.size, days: [...set].sort() };
+  }).filter(p => p.name && p.count >= 3).sort((a, b) => b.count - a.count);
+}
+async function chatUpload(file) {
+  sheet(`<h3>💬 מנתח את הצ'אט…</h3><div class="dots"><i></i><i></i><i></i></div><p class="note">Claude מאחד כתיבים שונים ומסנן מה שלא מוצר. זה יכול לקחת חצי דקה.</p>`, () => {});
+  let found;
+  try { found = await analyzeChat(await readChatFile(file)); }
+  catch (e) { const dlg = $('#sheet'); dlg.onclose = null; dlg.close(); toast('לא הצלחתי לקרוא את הקובץ. צריך את קובץ הייצוא של הצ\'אט (txt או zip)'); return; }
+  if (!found.length) { const dlg = $('#sheet'); dlg.onclose = null; dlg.close(); toast('לא נמצאו מוצרים שחוזרים 3 פעמים לפחות'); return; }
+  const defaults = !(S.meta.catalog && S.meta.catalog.src === 'chat');
+  sheet(`<h3>💬 נמצאו ${found.length} מוצרים</h3><p class="note">מוצרים שהופיעו בצ'אט ב-3 ימים שונים לפחות. אפשר להוריד סימון ממה שלא מתאים.</p>
+    <ul class="list compact">${found.map((p, k) => `<li><label class="check"><input type="checkbox" name="p" value="${k}" checked><span>${tileArt({ emoji: p.emoji, cat: p.cat }, true)}<span class="nm">${esc(p.name)}<small>${esc(catOf(p.cat).name)} · ${p.count} פעמים</small></span></span></label></li>`).join('')}</ul>
+    ${defaults ? '<label class="check"><input type="checkbox" name="replace" checked><span>להחליף את רשימת ברירת המחדל ברשימה הזו</span></label>' : ''}
+    <div class="row-btns"><button class="btn primary" value="ok">שמירה</button><button class="btn" value="cancel" formnovalidate>ביטול</button></div>`,
+  (v, f) => {
+    if (v !== 'ok') return;
+    const chosen = [...f.querySelectorAll('input[name=p]:checked')].map(x => found[Number(x.value)]);
+    const replace = f.replace && f.replace.checked;
+    const byName = new Map(live().map(i => [norm(i.name), i]));
+    const keep = new Set();
+    for (const p of chosen) {
+      const hist = p.days.map(d => new Date(d + 'T12:00:00').getTime());
+      const ex = byName.get(norm(p.name));
+      if (ex) { S.items[ex.id] = { ...ex, hist: [...new Set([...(ex.hist || []), ...hist])].sort((a, b) => a - b).slice(-30), count: Math.max(ex.count || 0, p.count), at: now() }; keep.add(ex.id); continue; }
+      const id = 'c' + Math.abs([...p.name].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) | 0, 7)).toString(36);
+      S.items[id] = { id, name: p.name, cat: p.cat, emoji: p.emoji, q: p.q, count: p.count, kind: 'fixed', need: false, qty: 1, got: false, hist, at: now() };
+      keep.add(id);
+    }
+    if (replace) for (const i of live()) if (!keep.has(i.id) && !i.need && PRODUCTS.some(p => p.id === i.id)) S.items[i.id] = { ...i, deleted: true, at: now() };
+    S.meta.catalog = { src: replace || !defaults ? 'chat' : 'default', at: now() };
+    try { localStorage.removeItem('shop-onboard'); } catch (e) { /* חסום */ }
+    save(); view = 'home'; render(); toast(`נשמרו ${chosen.length} מוצרים מהצ'אט`);
+  });
+}
+const chatHowTo = `<details class="howto"><summary>איך מייצאים צ'אט מהווטסאפ?</summary><ol>
+  <li>פותחים בווטסאפ את קבוצת הקניות (או הצ'אט שבו כותבים מה לקנות).</li>
+  <li>באנדרואיד: ⋮ ← עוד ← ייצוא צ'אט. באייפון: לוחצים על שם הקבוצה ← ייצוא צ'אט.</li>
+  <li>בוחרים "ללא מדיה", ושומרים את הקובץ בטלפון (או שולחים לעצמכם).</li>
+  <li>חוזרים לכאן ובוחרים את הקובץ (txt או zip).</li></ol></details>`;
+function chatButton(label) { return `<label class="btn primary chat-btn">${label}<input type="file" accept=".txt,.zip,text/plain,application/zip" hidden data-chat-file></label>`; }
+function onboardSheet() {
+  sheet(`<h3>👋 ברוכים הבאים${USER ? `, ${esc(USER.name)}` : ''}!</h3>
+    <p>אפשר לבנות את הרשימה הקבועה שלכם מצ'אט הקניות בווטסאפ: מעלים את הקובץ, ו-Claude מוצא את המוצרים שאתם קונים שוב ושוב (לפחות 3 פעמים) – וגם כל כמה זמן.</p>
+    ${chatHowTo}${chatButton('💬 העלאת צ\'אט מהווטסאפ')}
+    <p class="note">אפשר לעשות את זה גם אחר כך, מההגדרות. בינתיים מתחילים עם רשימת מוצרים נפוצים.</p>
+    <div class="row-btns"><button class="btn" value="skip">דילוג – להתחיל עם הרשימה המוכנה</button></div>`,
+  (v, f) => { if (v === 'skip') { try { localStorage.removeItem('shop-onboard'); } catch (e) { /* חסום */ } } });
+  const inp = $('#sheet input[data-chat-file]');
+  inp.addEventListener('change', () => { if (inp.files[0]) { const file = inp.files[0]; const dlg = $('#sheet'); dlg.onclose = null; chatUpload(file); } });
+}
+
 // ---------- הגדרות ----------
 function settingsView() {
   const removed = Object.values(S.items).filter(i => i.deleted && i.kind !== 'once');
@@ -1011,6 +1201,12 @@ function settingsView() {
     : '<p>בכרום: תפריט ⋮ ← <b>התקנת אפליקציה</b> (או "הוספה למסך הבית").</p>';
   const done = Object.values(S.orders).filter(o => o.status === 'done').sort((a, b) => b.when - a.when).slice(0, 5);
   return `<section class="hero"><h1>הגדרות</h1><p>רשימה אחת לכל הבית – כל שינוי מופיע בכל המכשירים</p></section>
+    <div class="card"><h3>👤 המשתמש: ${esc(USER ? USER.name : '')}</h3>
+      <p class="note">כל משתמש מקבל רשימה משלו. מי שנכנס עם אותו משתמש בטלפון אחר רואה את אותה רשימה.</p>
+      <div class="row-btns"><button class="btn" data-rename-user>שינוי שם</button><button class="btn ghost" data-switch-user>החלפת משתמש</button></div></div>
+    <div class="card"><h3>💬 רשימה מהצ'אט בווטסאפ</h3>
+      <p>מעלים את צ'אט הקניות, ו-Claude בונה ממנו את המוצרים הקבועים (מה שהופיע לפחות 3 פעמים) וגם את הקצב של כל מוצר.</p>
+      ${chatHowTo}${chatButton('💬 העלאת צ\'אט')}</div>
     <div class="card"><h3>🙋 מי משתמש בטלפון הזה?</h3>
       <label class="field inline">השם שלי<span class="row"><input id="me" value="${esc(me())}" placeholder="למשל: יעל" autocomplete="off"></span></label>
       <p class="note">השם מופיע ליד מוצרים שהוספת, וכשאת/ה בקניות.</p></div>
@@ -1138,6 +1334,12 @@ document.addEventListener('click', (e) => {
     touch(d.cart, { got: !i.got }); if (navigator.vibrate) navigator.vibrate(10);
   }
   else if ('voice' in d) voiceSheet();
+  else if ('switchUser' in d) switchUser();
+  else if ('renameUser' in d) {
+    const name = (prompt('השם החדש:', USER.name) || '').trim(); if (!name) return;
+    fetch(SERVER + '/users', { method: 'POST', body: JSON.stringify({ id: USER.id, name }) }).catch(() => {});
+    USER.name = name; try { localStorage.setItem('shop-user', JSON.stringify(USER)); } catch (e) { /* חסום */ } render();
+  }
   else if ('startShop' in d) startShop();
   else if (d.startShopAt) startShop(d.startShopAt);
   else if (d.routeEdit) routeEditor(d.routeEdit);
@@ -1179,6 +1381,7 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const t = e.target;
   if (t.closest('dialog')) return;
+  if (t.matches('[data-chat-file]') && t.files.length) { chatUpload(t.files[0]); t.value = ''; return; }
   if (t.matches('[data-scan-free]') && t.files.length) { runScan([...t.files], { mode: 'free', expect: [] }); t.value = ''; return; }
   if (t.dataset.pref) { S.prefs[t.dataset.pref] = { name: t.value, at: now() }; save(); render(); }
   else if (t.dataset.fee) { const n = Number(t.value); S.fees[t.dataset.fee] = { value: Number.isFinite(n) && n >= 0 ? n : DEFAULT_FEE, at: now() }; save(); }
@@ -1195,6 +1398,7 @@ window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); inst
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { sync(); checkReminders(); } });
 let lastRemindRender = 0;
 setInterval(() => {
+  if (!USER) return;
   if (!document.hidden && !syncing) sync();
   checkReminders();
   // כשמגיע זמן הבדיקה של משלוח, הבאנר מופיע בלי לרענן
@@ -1203,6 +1407,7 @@ setInterval(() => {
 }, POLL_MS);
 
 lastRemindRender = pendingOrders().filter(o => now() >= remindAt(o)).length;
+if (!USER) loginView(); else {
 render();
 // קישור חד-פעמי להגדרת כתובת המשלוח (?addr=...), כדי שהכתובת לא תישב בקוד הציבורי
 { const ad = new URLSearchParams(location.search).get('addr');
@@ -1213,4 +1418,7 @@ sync().then(() => {
   if (v) { history.replaceState(null, '', location.pathname); view = 'list'; render(); verifyOrder(v); }
 });
 checkReminders();
+// משתמש חדש: הצעה לבנות את הרשימה מהצ'אט של הווטסאפ
+try { if (localStorage.getItem('shop-onboard') === USER.id) onboardSheet(); } catch (e) { /* חסום */ }
+}
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});

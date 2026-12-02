@@ -59,6 +59,16 @@ const kv = new Map();
 const env = { LIBRARY: { get: async (k, t) => kv.has(k) ? (t === 'json' ? JSON.parse(kv.get(k)) : kv.get(k)) : null, put: async (k, v) => { kv.set(k, v); } } };
 const call = (path, init) => handle(new Request('https://w.dev' + path, init), env);
 assert.equal((await call('/list', { method: 'OPTIONS' })).status, 204);
+// משתמשים: יצירה, אותו שם = אותו משתמש, רשימה נפרדת לכל משתמש
+let us = await (await call('/users')).json();
+assert.deepEqual(us.users.map(x => x.id), ['main']);
+const dana = await (await call('/users', { method: 'POST', body: JSON.stringify({ name: 'משפחת כהן' }) })).json();
+assert.ok(/^[a-z0-9]{3,20}$/.test(dana.id));
+assert.equal((await (await call('/users', { method: 'POST', body: JSON.stringify({ name: 'משפחת כהן' }) })).json()).id, dana.id);
+await call('/list?u=' + dana.id, { method: 'PUT', body: JSON.stringify({ items: { x: { name: 'חומוס', need: true, at: 5 } } }) });
+assert.ok((await (await call('/list?u=' + dana.id)).json()).items.x);
+assert.equal((await (await call('/list')).json()).items, undefined, 'main list untouched');
+assert.equal((await call('/list?u=../x')).status, 400);
 assert.equal((await call('/list', { method: 'PUT', body: JSON.stringify({ items: { tofu: { name: 'טופו', need: true, at: 10 } } }) })).status, 200);
 let merged = await (await call('/list', { method: 'PUT', body: JSON.stringify({ items: { tofu: { name: 'טופו', need: false, at: 4 }, eggs: { name: 'ביצים', need: true, at: 11 } }, compareAt: 999 }) })).json();
 assert.equal(merged.items.tofu.need, true, 'older change does not win'); assert.equal(merged.items.eggs.need, true);
@@ -118,7 +128,7 @@ const http = createServer(async (req, res) => {
 await new Promise(ok => http.listen(0, ok));
 const BASE = `http://localhost:${http.address().port}/shopping/`;
 
-const server = { voiceCalls: [], voiceOff: false, scanCalls: [], list: null, compare: null, priceCalls: [], adviceCalls: [], adviceOff: false };
+const server = { users: [], others: {}, chatCalls: [], voiceCalls: [], voiceOff: false, scanCalls: [], list: null, compare: null, priceCalls: [], adviceCalls: [], adviceOff: false };
 const PRICES = {   // קרפור לא מוצאת ביצים
   'ביצים L': { shufersal: 30, rami: 26, hazi: 25 }, 'טופו': { shufersal: 12, rami: 10, carrefour: 11, hazi: 13 }, 'עגבניות שרי': { shufersal: 9, rami: 8, carrefour: 10, hazi: 9 }
 };
@@ -132,6 +142,16 @@ async function mock(ctx) {
   await ctx.route('https://shopping123.yuvsaadon.workers.dev/**', async (route) => {
     const u = new URL(route.request().url()), method = route.request().method();
     const h = { 'access-control-allow-origin': '*' };
+    if (u.pathname === '/users') {
+      if (method === 'POST') { const b = JSON.parse(route.request().postData()); const id = 'u' + (server.users.length + 1); server.users.push({ id, name: b.name }); return route.fulfill({ json: { id, name: b.name }, headers: h }); }
+      return route.fulfill({ json: { users: [{ id: 'main', name: 'הבית של יובל' }, ...server.users] }, headers: h });
+    }
+    const uid = u.searchParams.get('u') || 'main';
+    if (uid !== 'main' && (u.pathname === '/list' || u.pathname === '/compare')) {
+      server.others[uid] = server.others[uid] || { items: {} };
+      if (method === 'PUT' && u.pathname === '/list') server.others[uid] = mergeShop(server.others[uid], { ...JSON.parse(route.request().postData()), compareAt: 0 });
+      return route.fulfill({ json: u.pathname === '/list' ? { ...server.others[uid], compareAt: 0 } : null, headers: h });
+    }
     if (u.pathname === '/list') {
       if (method === 'PUT') server.list = mergeShop(server.list, { ...JSON.parse(route.request().postData()), compareAt: 0 });
       return route.fulfill({ json: { ...(server.list || { items: {} }), compareAt: server.compare ? server.compare.at : 0 }, headers: h });
@@ -162,6 +182,14 @@ async function mock(ctx) {
     const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'POST, OPTIONS' };
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
     const b = JSON.parse(route.request().postData());
+    if (JSON.stringify(b).includes('WhatsApp shopping group')) {
+      server.chatCalls.push(b);
+      return route.fulfill({ json: { stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify({ products: [
+        { name: 'חומוס', cat: 'pantry', emoji: '🫘', q: 'חומוס', variants: ['חומוס', 'חומס'] },
+        { name: 'לחם מלא', cat: 'bread', emoji: '🍞', q: 'לחם מלא', variants: ['לחם מלא'] },
+        { name: 'נדיר', cat: 'pantry', emoji: '🧂', q: 'נדיר', variants: ['נדיר'] },
+        { name: 'מומצא', cat: 'pantry', emoji: '❓', q: 'x', variants: ['שורה שלא קיימת'] }] }) }] }, headers: cors });
+    }
     if (JSON.stringify(b).includes('VOICE COMMANDS')) {
       server.voiceCalls.push(b);
       if (server.voiceOff) return route.fulfill({ status: 500, json: { error: { type: 'x' } }, headers: cors });
@@ -184,10 +212,10 @@ async function mock(ctx) {
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 const errors = [];
 const T0 = new Date('2026-10-13T09:00:00+03:00');
-const phone = async (name) => {
+const phone = async (name, opts = {}) => {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: 'he-IL', timezoneId: 'Asia/Jerusalem' });
   await ctx.clock.setFixedTime(T0);
-  await ctx.addInitScript((n) => { if (!localStorage.getItem('shop-me')) localStorage.setItem('shop-me', JSON.stringify(n)); }, name);
+  await ctx.addInitScript(([n, user]) => { if (!localStorage.getItem('shop-me')) localStorage.setItem('shop-me', JSON.stringify(n)); if (user && !localStorage.getItem('shop-user')) localStorage.setItem('shop-user', JSON.stringify(user)); }, [name, opts.user === undefined ? { id: 'main', name: 'הבית של יובל' } : opts.user]);
   await mock(ctx);
   const p = await ctx.newPage();
   p.on('pageerror', e => errors.push(e.message));
@@ -465,7 +493,7 @@ await a.locator('li', { hasText: 'שום' }).getByRole('button', { name: 'ערי
 await a.locator('#editor').getByRole('button', { name: 'מחיקה' }).click();
 await waitCount(a, '2');
 await a.getByRole('button', { name: /הגדרות/ }).click();
-await a.locator('details summary').click();
+await a.locator('details summary', { hasText: 'מוצרים שנמחקו' }).click();
 await a.getByRole('button', { name: 'החזרה' }).click();
 assert.ok(await a.locator('.compact li', { hasText: 'שום' }).count());
 // שרת לא זמין: האפליקציה ממשיכה לעבוד מהטלפון
@@ -504,6 +532,48 @@ await a.locator('#sheet').getByRole('button', { name: 'עדכון' }).click();
 await a.waitForFunction(() => !JSON.parse(localStorage.getItem('shop-state-v2')).items.milk.need);
 const local = await a.evaluate(async () => { const m = await import('./app.js'); return m.parseVoiceLocal('חסר עגבניות שרי ושלוש ביצים, תוריד טופו', [{ id: 'cherry', name: 'עגבניות שרי' }, { id: 'eggs', name: 'ביצים', need: false }, { id: 'tofu', name: 'טופו' }, { id: 'tomatoes', name: 'עגבניות' }]); });
 assert.deepEqual(local.map(x => [x.op, x.id, x.qty]), [['need', 'cherry', 0], ['need', 'eggs', 3], ['remove', 'tofu', 0]]);
+// משתמש חדש: מסך כניסה, ואחריו הצעה להעלות את צ'אט הווטסאפ
+const fresh = await phone('דנה', { user: null });
+await fresh.goto(BASE);
+await fresh.getByRole('heading', { name: 'קניות בבית' }).waitFor();
+assert.ok(await fresh.locator('[data-login="main"]').count(), 'existing users listed');
+if (process.env.SHOTS) await fresh.screenshot({ path: `${process.env.SHOTS}/login.png`, fullPage: true });
+await fresh.fill('#new-user', 'משפחת כהן');
+await fresh.locator('[data-new-user]').click();
+await fresh.locator('#sheet').getByRole('heading', { name: /ברוכים הבאים, משפחת כהן/ }).waitFor();
+assert.equal(await fresh.evaluate(() => JSON.parse(localStorage.getItem('shop-user')).name), 'משפחת כהן');
+if (process.env.SHOTS) await fresh.screenshot({ path: `${process.env.SHOTS}/onboard.png` });
+const CHAT = ['20.10.2025, 21:14 - דנה: חומוס', '21.10.2025, 09:00 - דנה: לחם מלא', 'חומס', '22.10.2025, 10:00 - אבי: חומוס', '22.10.2025, 10:01 - אבי: לחם מלא',
+  '23.10.2025, 11:00 - דנה: נדיר', '24.10.2025, 12:00 - דנה: לחם מלא', '24.10.2025, 12:01 - דנה: נסיעה לאילת מחר בבוקר?', '25.10.2025, 08:00 - אבי: נדיר', '25.10.2025, 08:30 - דנה: <המדיה לא נכללה>'].join('\n');
+await fresh.locator('#sheet input[data-chat-file]').setInputFiles({ name: 'chat.txt', mimeType: 'text/plain', buffer: Buffer.from(CHAT) });
+await fresh.locator('#sheet').getByRole('heading', { name: /נמצאו 2 מוצרים/ }).waitFor();
+const chatPrompt = server.chatCalls[0].messages[0].content;
+assert.match(chatPrompt, /2 × חומוס/); assert.doesNotMatch(chatPrompt, /המדיה/);
+const found = await fresh.locator('#sheet').textContent();
+assert.match(found, /חומוס[\s\S]*3 פעמים[\s\S]*לחם מלא[\s\S]*3 פעמים/);
+assert.doesNotMatch(found, /נדיר|מומצא/, 'only 3+ days, only real lines');
+await fresh.locator('#sheet').getByRole('button', { name: 'שמירה' }).click();
+await fresh.locator('#toast', { hasText: 'נשמרו 2 מוצרים' }).waitFor();
+assert.equal(await fresh.locator('[data-toggle]').count(), 2, 'chat products replace the defaults');
+await fresh.locator('[data-toggle]', { hasText: 'חומוס' }).click();
+await fresh.waitForTimeout(1500);
+const cohen = server.others[server.users[0].id];
+assert.ok(Object.values(cohen.items).some(i => i.name === 'חומוס' && i.need), 'own list on the server');
+const hummusId = Object.keys(cohen.items).find(k => cohen.items[k].name === 'חומוס');
+assert.ok(!server.list.items[hummusId] && !server.list.items.cherry.deleted, 'main list untouched');
+// ייצוא מהאייפון מגיע כ-zip: קוראים ממנו את ה-txt
+const { deflateRawSync } = await import('node:zlib');
+const zipOf = (name, text) => { const data = deflateRawSync(Buffer.from(text)), nm = Buffer.from(name); const h = Buffer.alloc(30);
+  h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(8, 8); h.writeUInt32LE(data.length, 18); h.writeUInt32LE(Buffer.byteLength(text), 22); h.writeUInt16LE(nm.length, 26);
+  return Buffer.concat([h, nm, data]); };
+const zipped = zipOf('_chat.txt', CHAT);
+assert.equal(await fresh.evaluate(async (b64) => { const m = await import('./app.js'); const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0)); return m.readChatFile(new File([bytes], 'chat.zip')); }, zipped.toString('base64')), CHAT);
+// בפעם הבאה נכנסים ישר
+await fresh.reload();
+await fresh.getByRole('heading', { name: 'מה חסר בבית?' }).waitFor();
+assert.equal(await fresh.locator('[data-toggle]').count(), 2);
+await fresh.getByRole('button', { name: /הגדרות/ }).click();
+assert.match(await fresh.locator('main').textContent(), /המשתמש: משפחת כהן[\s\S]*רשימה מהצ'אט בווטסאפ/);
 if (process.env.SHOTS) for (const v of ['home', 'list', 'settings']) { await b.evaluate((v) => document.querySelector(`nav [data-v="${v}"]`).click(), v); await b.waitForTimeout(300); await b.screenshot({ path: `${process.env.SHOTS}/${v}.png`, fullPage: true }); }
 // אם השרת פעיל בשם shopping (ולא kniyot), האפליקציה מוצאת אותו לבד
 const c = await phone('יעל');

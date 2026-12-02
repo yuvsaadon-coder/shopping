@@ -268,6 +268,7 @@ export function mergeShop(a, b) {
   return out;
 }
 
+const USER_ID = /^[a-z0-9]{3,20}$/;
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, PUT, POST, OPTIONS', 'Access-Control-Allow-Headers': '*', 'Access-Control-Max-Age': '86400' };
 const json = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { ...cors, 'content-type': 'application/json; charset=utf-8' } });
 
@@ -287,10 +288,36 @@ export async function handle(req, env) {
     const out = await shopAdvice(env, body);
     return json(out, out.error ? (out.error === 'no_key' ? 503 : out.error === 'daily_limit' ? 429 : 502) : 200);
   }
+  // משתמשים: בלי סיסמה (בקשת המשתמש). כל משתמש = רשימה נפרדת. "main" = הרשימה המקורית (המפתחות הישנים).
+  if (path === '/users') {
+    if (!env.LIBRARY) return json({ error: 'no_kv' }, 503);
+    const users = (await env.LIBRARY.get('shopusers', 'json')) || {};
+    if (!users.main) users.main = { name: 'הבית של יובל', at: 0 };
+    if (req.method === 'GET') return json({ users: Object.entries(users).map(([id, u]) => ({ id, name: u.name })) });
+    if (req.method !== 'POST') return json({ error: 'method' }, 405);
+    let body; try { body = await req.json(); } catch (e) { return json({ error: 'bad_json' }, 400); }
+    const name = clean(body && body.name).slice(0, 40);
+    if (!name) return json({ error: 'missing' }, 400);
+    if (body.id && USER_ID.test(body.id) && users[body.id]) {   // שינוי שם
+      users[body.id] = { ...users[body.id], name, at: Date.now() };
+      await env.LIBRARY.put('shopusers', JSON.stringify(users));
+      return json({ id: body.id, name });
+    }
+    const same = Object.entries(users).find(([, u]) => u.name === name);
+    if (same) return json({ id: same[0], name, existing: true });
+    if (Object.keys(users).length >= 200) return json({ error: 'too_many' }, 429);
+    const id = Math.random().toString(36).slice(2, 10);
+    users[id] = { name, at: Date.now() };
+    await env.LIBRARY.put('shopusers', JSON.stringify(users));
+    return json({ id, name });
+  }
   if (path === '/list' || path === '/compare') {
     if (!env.LIBRARY) return json({ error: 'no_kv' }, 503);
-    const cur = (await env.LIBRARY.get('shoplist:main', 'json')) || { compareAt: 0 };
-    if (req.method === 'GET') return path === '/list' ? json(cur) : json((await env.LIBRARY.get('shoplist:compare', 'json')) || null);
+    const u = url.searchParams.get('u') || 'main';
+    if (!USER_ID.test(u)) return json({ error: 'bad_user' }, 400);
+    const LIST = u === 'main' ? 'shoplist:main' : 'shoplist:u:' + u, CMP = u === 'main' ? 'shoplist:compare' : 'shoplist:c:' + u;
+    const cur = (await env.LIBRARY.get(LIST, 'json')) || { compareAt: 0 };
+    if (req.method === 'GET') return path === '/list' ? json(cur) : json((await env.LIBRARY.get(CMP, 'json')) || null);
     if (req.method !== 'PUT') return json({ error: 'method' }, 405);
     const text = await req.text();
     if (text.length > MAX_LIST_BYTES) return json({ error: 'too_large' }, 413);
@@ -298,13 +325,13 @@ export async function handle(req, env) {
     if (path === '/compare') {
       // רק השוואה חדשה יותר מחליפה את הקיימת
       if (!body || !(Number(body.at) > (Number(cur.compareAt) || 0))) return json({ ok: false, compareAt: cur.compareAt });
-      await env.LIBRARY.put('shoplist:compare', text);
-      await env.LIBRARY.put('shoplist:main', JSON.stringify({ ...cur, compareAt: Number(body.at) }));
+      await env.LIBRARY.put(CMP, text);
+      await env.LIBRARY.put(LIST, JSON.stringify({ ...cur, compareAt: Number(body.at) }));
       return json({ ok: true, compareAt: Number(body.at) });
     }
     const next = mergeShop(cur, { ...body, compareAt: 0 });
     if (JSON.stringify(next).length > MAX_LIST_BYTES) return json({ error: 'too_large' }, 413);
-    await env.LIBRARY.put('shoplist:main', JSON.stringify(next));
+    await env.LIBRARY.put(LIST, JSON.stringify(next));
     return json(next);
   }
   return json({ error: 'not_found' }, 404);
