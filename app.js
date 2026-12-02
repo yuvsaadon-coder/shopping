@@ -607,7 +607,7 @@ export function claudePrompt(chain, rows, extra = [], taste = '', address = '') 
 בסיכום שבסוף, הוסף שורה אחת שמתחילה ב"העדפות:" – מוצר: מותג/גודל, מופרד בפסיקים – כדי שאשמור ולא תצטרך לבדוק שוב.`;
   return `משימה: למלא את סל הקניות שלי באתר ${chain.name} – בפועל, באתר עצמו.
 
-1. עבור לאתר ${SITE[chain.id]} (בלשונית הזו). אני כבר מחובר לחשבון.${address ? `
+1. עבור לאתר ${SITE[chain.id]}. אם צריך להתחבר לחשבון – עצור ובקש ממני להתחבר (או להשתלט על המסך), ואז המשך.${address ? `
    כתובת המשלוח: ${address}. ${chain.id === 'hachishuk' ? 'בחר את נקודת האיסוף הקרובה ביותר לכתובת הזו.' : 'ודא שזו הכתובת שמוגדרת למשלוח באתר (אם לא – עדכן אותה).'}` : ''}
 2. ${history.replace(/\n/g, '\n   ')}
 3. לכל מוצר ברשימה למטה, לפי הסדר:
@@ -636,7 +636,7 @@ function claudeBox(b, list, plan) {
     const sum = plan.parts[ch.id].reduce((s, r) => s + r.cells[ch.id].total, 0);
     return `<div class="cbox" style="--c:${ch.color}"><div class="cbox-h"><b>${ch.name}</b><span>${plan.parts[ch.id].length} מוצרים · ${money(sum)} + משלוח</span></div>
       <textarea readonly rows="6" data-prompt="${ch.id}">${esc(text)}</textarea>
-      <div class="row-btns"><button class="btn primary sm" data-copy-prompt="${ch.id}">📋 העתקה</button><a class="btn sm" href="${SITE[ch.id]}" target="_blank" rel="noopener">לאתר ${ch.name} ↗</a></div>
+      <div class="row-btns"><button class="btn primary sm" data-gemini="${ch.id}">✨ שליחה ל-Gemini</button><button class="btn sm" data-copy-prompt="${ch.id}">📋 העתקה (ל-Claude in Chrome)</button><a class="btn sm" href="${SITE[ch.id]}" target="_blank" rel="noopener">לאתר ${ch.name} ↗</a></div>
       ${taste ? `<p class="note taste">⭐ ההעדפות שלכם ב${ch.name} נשמרו, ולא צריך לסקור שוב את ההזמנות. <button class="linkish" data-taste-reset="${ch.id}">לסקור מחדש</button></p>`
         : `<details class="taste"><summary>⭐ בפעם הראשונה Claude יעבור על ההזמנות הקודמות ב${ch.name}. כשיסיים – להדביק כאן את שורת ה"העדפות" שלו</summary>
           <textarea rows="3" data-taste-input="${ch.id}" placeholder="העדפות: טופו – טופו טבעי 300 גרם, חלב – תנובה 3% קרטון…"></textarea>
@@ -645,9 +645,9 @@ function claudeBox(b, list, plan) {
   const head = plan.chains.length === 2
     ? `✂️ <b>כדאי לפצל:</b> ${plan.chains.map(c => c.name).join(' + ')} – חיסכון של כ-${money(plan.saving)} גם אחרי שני משלוחים`
     : `🛒 <b>הזמנה אחת ב${plan.chains[0].name}</b>`;
-  return `<section class="claude"><h2 class="cat">🤖 מילוי הסל עם Claude in Chrome</h2>
+  return `<section class="claude"><h2 class="cat">🤖 מילוי הסל עם סוכן (Gemini או Claude in Chrome)</h2>
     <p>${head}</p>
-    <p class="note">מעתיקים, פותחים את Claude in Chrome בחלון של אתר הרשת, ומדביקים. Claude ממלא את הסל ועוצר לפני התשלום.</p>
+    <p class="note">✨ <b>Gemini:</b> הכפתור מעתיק את ההוראה ופותח את Gemini – מדביקים, מדליקים את מצב הסוכן (Agent) ושולחים. אפשר לראות מה הוא עושה ולהשתלט (למשל כדי להתחבר לחשבון או להקליד קוד SMS). 📋 <b>Claude in Chrome:</b> מעתיקים ומדביקים בחלון של אתר הרשת. בשני המקרים הסוכן עוצר לפני התשלום.</p>
     ${addressOf() ? `<p class="note">🏠 משלוח ל: ${esc(addressOf())}</p>` : `<p class="note">🏠 כדאי להוסיף כתובת למשלוח בהגדרות, כדי ש-Claude יוודא אותה.</p>`}${boxes}</section>`;
 }
 // ההמלצה בלי Claude: הזולה בסל המשותף כולל משלוח, ובכמה היא זולה מהבאה אחריה
@@ -1363,6 +1363,14 @@ document.addEventListener('click', (e) => {
     S.prefs['taste|' + d.tasteSave] = { text: v.slice(0, 1500), at: now() }; save(); render(); toast('נשמר – בפעם הבאה בלי לסקור שוב');
   }
   else if (d.tasteReset) { S.prefs['taste|' + d.tasteReset] = { text: '', at: now() }; save(); render(); }
+  else if (d.gemini) {
+    // העתקה סינכרונית (לפני שהלשונית החדשה לוקחת את הפוקוס), ואז פתיחת Gemini – באנדרואיד נפתחת האפליקציה
+    const ta = $(`textarea[data-prompt="${d.gemini}"]`);
+    ta.select(); try { document.execCommand('copy'); } catch (e) { /* ננסה גם את ה-API */ }
+    if (navigator.clipboard) navigator.clipboard.writeText(ta.value).catch(() => {});
+    window.open('https://gemini.google.com/app', '_blank', 'noopener');
+    toast('ההוראה הועתקה – להדביק ב-Gemini ולהדליק את מצב הסוכן');
+  }
   else if (d.copyPrompt) {
     const ta = $(`textarea[data-prompt="${d.copyPrompt}"]`);
     const done = () => { toast('הועתק – להדביק ב-Claude in Chrome'); t.textContent = '✓ הועתק'; };

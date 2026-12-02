@@ -203,6 +203,7 @@ async function mock(ctx) {
     return route.fulfill({ json: { stop_reason: 'end_turn', content: [{ type: 'text', text }] }, headers: cors });
   });
   await ctx.route('https://img.example/**', r => r.fulfill({ body: PNG, contentType: 'image/png' }));
+  await ctx.route('https://gemini.google.com/**', r => r.fulfill({ body: '<html>gemini</html>', contentType: 'text/html' }));
   // מחירי הסניפים (בפועל: data/branches/*.json שנבנה כל בוקר מקבצי שקיפות המחירים)
   await ctx.route(/\/data\/branches\/.+\.json/, r => {
     const name = new URL(r.request().url()).pathname.split('/').pop().replace('.json', '');
@@ -320,6 +321,10 @@ assert.match(prompt2, /ההעדפות שלנו \(מההזמנות הקודמות
 assert.doesNotMatch(prompt2, /עבור על ההזמנות הקודמות/);
 await a.context().grantPermissions(['clipboard-read', 'clipboard-write']);
 await a.locator('[data-copy-prompt="rami"]').click();
+// שליחה ל-Gemini: מעתיק ופותח את Gemini בלשונית חדשה
+const [gem] = await Promise.all([a.context().waitForEvent('page'), a.locator('[data-gemini="rami"]').click()]);
+await gem.waitForURL(/gemini\.google\.com/); await gem.close();
+assert.equal(await a.evaluate(() => navigator.clipboard.readText()), prompt2);
 assert.equal(await a.evaluate(() => navigator.clipboard.readText()), prompt2);
 // פיצול: רק כשזה חוסך יותר מהמשלוח הנוסף
 const split = await a.evaluate(async () => {
