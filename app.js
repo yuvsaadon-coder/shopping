@@ -76,6 +76,27 @@ function whenText(t) {
 }
 const dateOnly = (t) => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
 
+// ניקוי חד-פעמי: הבדיקות האוטומטיות (שעון מדומה של 13.10.2026, 09:00–20:10 שעון ישראל – לפני שהאפליקציה עלתה לאוויר)
+// הגיעו בטעות לשרת האמיתי וכתבו לרשימה (למשל "אקמול" שחזר כמה פעמים). כל רשומה עם חותמת זמן בחלון הזה היא נתון בדיקה.
+const TEST_WINDOW = [Date.parse('2026-10-13T06:00:00Z'), Date.parse('2026-10-13T18:30:00Z')];
+const isTestStamp = (t) => t >= TEST_WINDOW[0] && t <= TEST_WINDOW[1];
+export function cleanTestData(st) {
+  if (Date.now() <= TEST_WINDOW[1] + 86400000) return 0;   // רק בשימוש אמיתי (לא בבדיקות עצמן, שרצות בשעון המדומה)
+  let n = 0;
+  for (const [id, i] of Object.entries(st.items)) {
+    const hist = (i.hist || []).filter(t => !isTestStamp(t));
+    if (!isTestStamp(i.at || 0)) { if (hist.length !== (i.hist || []).length) { st.items[id] = { ...i, hist }; n++; } continue; }
+    const seed = PRODUCTS.find(p => p.id === id);
+    st.items[id] = seed ? { ...i, ...seed, need: false, got: false, qty: 1, ordered: '', note: '', snooze: 0, deleted: false, hist, at: now() } : { ...i, need: false, deleted: true, hist, at: now() };
+    n++;
+  }
+  for (const [k, v] of Object.entries(st.prefs)) if (v && isTestStamp(v.at || 0)) { st.prefs[k] = { at: now() }; n++; }
+  for (const [k, v] of Object.entries(st.fees)) if (v && isTestStamp(v.at || 0)) { st.fees[k] = { value: DEFAULT_FEE, at: now() }; n++; }
+  for (const [k, o] of Object.entries(st.orders)) if (o && isTestStamp(o.at || 0)) { st.orders[k] = { ...o, status: 'deleted', at: now() }; n++; }
+  for (const [k, v] of Object.entries(st.meta)) if (v && isTestStamp(v.at || 0)) { st.meta[k] = k === 'address' ? { text: '', at: now() } : { active: false, at: now() }; n++; }
+  if (st.compare && isTestStamp(st.compare.at || 0)) { st.compare = null; n++; }
+  return n;
+}
 // ---------- מצב ----------
 const S = store.get(KEY) || {};
 for (const k of ['items', 'prefs', 'fees', 'orders', 'meta']) S[k] = S[k] || {};
@@ -88,6 +109,8 @@ if (!(S.meta.catalog && S.meta.catalog.src === 'chat')) for (const p of PRODUCTS
   if (!S.items[p.id]) S.items[p.id] = { ...p, kind: 'fixed', need: false, qty: 1, got: false, hist: seenHist(p.id), at: 0 };
   else if (!S.items[p.id].hist) S.items[p.id].hist = seenHist(p.id);
 }
+const cleanedAtLoad = cleanTestData(S);
+if (cleanedAtLoad) store.set(KEY, S);
 let view = S.view || 'home', filter = '', catFilter = '', comparing = null, syncState = 'idle', installEvt = null;
 
 // מוצרים שקונים במשקל (ק"ג) ולא ביחידות: ירקות ופירות בתפזורת ובשר. אפשר לשנות בעריכת המוצר (unit).
@@ -162,6 +185,7 @@ async function sync() {
     if (!r.ok) throw new Error(r.status);
     const remote = await r.json();
     let changed = merge(remote);
+    if (cleanTestData(S)) { changed = true; dirty = true; clearTimeout(syncTimer); syncTimer = setTimeout(sync, 800); }
     // מכשיר אחר חיפש מחירים: מביאים את ההשוואה שלו
     if ((remote.compareAt || 0) > ((S.compare && S.compare.at) || 0)) {
       const c = await fetch(SERVER + '/compare' + UQ).then(x => x.ok ? x.json() : null);
@@ -1455,6 +1479,7 @@ lastRemindRender = pendingOrders().filter(o => now() >= remindAt(o)).length;
 if (!USER) loginView(); else {
 render();
 // קישור חד-פעמי להגדרת כתובת המשלוח (?addr=...), כדי שהכתובת לא תישב בקוד הציבורי
+if (cleanedAtLoad) dirty = true;   // לשלוח את הניקוי לשרת בסנכרון הראשון
 { const ad = new URLSearchParams(location.search).get('addr');
   if (ad) { S.meta.address = { text: ad.trim().slice(0, 200), at: now() }; save(); history.replaceState(null, '', location.pathname); toast('כתובת המשלוח נשמרה'); } }
 sync().then(() => {

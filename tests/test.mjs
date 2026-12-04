@@ -128,7 +128,7 @@ const http = createServer(async (req, res) => {
 await new Promise(ok => http.listen(0, ok));
 const BASE = `http://localhost:${http.address().port}/shopping/`;
 
-const server = { users: [], others: {}, chatCalls: [], voiceCalls: [], voiceOff: false, scanCalls: [], list: null, compare: null, priceCalls: [], adviceCalls: [], adviceOff: false };
+const server = { leaks: [], users: [], others: {}, chatCalls: [], voiceCalls: [], voiceOff: false, scanCalls: [], list: null, compare: null, priceCalls: [], adviceCalls: [], adviceOff: false };
 const PRICES = {   // קרפור לא מוצאת ביצים
   'ביצים L': { shufersal: 30, rami: 26, hazi: 25 }, 'טופו': { shufersal: 12, rami: 10, carrefour: 11, hazi: 13 }, 'עגבניות שרי': { shufersal: 9, rami: 8, carrefour: 10, hazi: 9 }
 };
@@ -139,6 +139,9 @@ const BRANCH_DATA = {
 };
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 async function mock(ctx) {
+  // שום בקשה מהבדיקות לא יוצאת לרשת האמיתית (פעם הבדיקות הגיעו לשרת האמיתי דרך החיפוש של שרת גיבוי וכתבו לרשימה שלכם).
+  // נרשם ראשון – הנתיבים המדומים שנרשמים אחריו גוברים עליו.
+  await ctx.route(url => !/^(localhost|127\.0\.0\.1)$/.test(url.hostname), r => { server.leaks.push(r.request().url()); return r.abort(); });
   await ctx.route('https://shopping123.yuvsaadon.workers.dev/**', async (route) => {
     const u = new URL(route.request().url()), method = route.request().method();
     const h = { 'access-control-allow-origin': '*' };
@@ -602,6 +605,24 @@ await c.context().route('https://shopping.yuvsaadon.workers.dev/**', async (rout
 await c.goto(BASE);
 await c.waitForFunction(() => document.querySelector('#sync').dataset.s === 'ok', null, { timeout: 20000 });
 assert.equal(await c.evaluate(() => localStorage.getItem('shop-server')), 'https://shopping.yuvsaadon.workers.dev');
+// ניקוי נתוני הבדיקות שהגיעו פעם לשרת האמיתי (חותמות זמן בחלון של השעון המדומה, 13.10.2026)
+await fresh.context().clock.setFixedTime(new Date('2026-12-04T10:00:00Z'));
+const cleaned = await fresh.evaluate(async () => {
+  const m = await import('./app.js'), T = Date.parse('2026-10-13T08:00:00Z'), REAL = Date.parse('2026-11-20T08:00:00Z');
+  const st = { items: { u1: { name: 'אקמול', need: true, at: T }, tofu: { id: 'tofu', name: 'טופו', need: true, qty: 3, at: T, hist: [REAL, T + 5] }, eggs: { id: 'eggs', name: 'ביצים', need: true, at: REAL, hist: [T + 1, REAL] }, u2: { name: 'אמיתי', need: true, at: REAL } },
+    prefs: { 'taste|rami': { text: 'בדיקה', at: T }, 'route|x': { order: ['veg'], at: REAL } }, fees: { rami: { value: 0, at: T } }, orders: { o1: { status: 'done', at: T } }, meta: { address: { text: 'רחוב הבדיקה 1', at: T } }, compare: null };
+  const n = m.cleanTestData(st);
+  return { n, st };
+});
+assert.ok(cleaned.n >= 7);
+assert.ok(cleaned.st.items.u1.deleted, 'test-created product removed');
+assert.deepEqual([cleaned.st.items.tofu.need, cleaned.st.items.tofu.qty, cleaned.st.items.tofu.hist.length, cleaned.st.items.tofu.deleted], [false, 1, 1, false], 'default product restored');
+assert.deepEqual([cleaned.st.items.eggs.need, cleaned.st.items.eggs.hist.length], [true, 1], 'real data kept, test purchase dropped');
+assert.ok(cleaned.st.items.u2.need && !cleaned.st.items.u2.deleted);
+assert.equal(cleaned.st.prefs['taste|rami'].text, undefined); assert.deepEqual(cleaned.st.prefs['route|x'].order, ['veg']);
+assert.equal(cleaned.st.fees.rami.value, 30); assert.equal(cleaned.st.orders.o1.status, 'deleted'); assert.equal(cleaned.st.meta.address.text, '');
+// הבקשות היחידות שנחסמו הן ניסיונות למצוא שרת גיבוי כשהשרת המדומה "נפל" – והן נחסמו, לא הגיעו לשרת האמיתי
+assert.ok(server.leaks.every(u => /\/ping$|kniyot|shopping\.yuvsaadon/.test(u)), 'unexpected network: ' + server.leaks.filter(u => !/\/ping$|kniyot|shopping\.yuvsaadon/.test(u)).join(', '));
 assert.deepEqual(errors, []);
 await browser.close();
 http.close();
